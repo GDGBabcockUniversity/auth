@@ -90,6 +90,58 @@ class RadarController {
       });
     }
   }
+
+  /**
+   * GET /radar/me/stats
+   * The signed-in member's full RADAR picture — reads, games, streaks, and
+   * (for contributors) writer-side stats. Powers the website profile's RADAR
+   * section; Wrapped reads the same numbers straight from Postgres.
+   */
+  static async getMyStats(req, res) {
+    try {
+      const userId = req.user.user_id;
+      const [stats, writer] = await Promise.all([
+        RadarModel.getMemberRadarStats(userId),
+        RadarModel.getWriterStats(userId),
+      ]);
+
+      res.json({
+        success: true,
+        stats: {
+          ...stats,
+          // Only meaningful for contributors — omitted entirely rather than
+          // sent as zeroes, so the UI can skip the block instead of showing
+          // "0 pieces published" to every reader.
+          writer: writer && writer.pieces_published > 0 ? writer : null,
+        },
+      });
+    } catch (error) {
+      console.error("Get radar stats error:", error);
+      res.status(500).json({
+        success: false,
+        error: "Failed to fetch RADAR stats",
+        message: error.message,
+      });
+    }
+  }
+
+  /**
+   * GET /radar/stats/chapter
+   * Chapter-wide totals. Public: counts only, no member identifiers.
+   */
+  static async getChapterStats(req, res) {
+    try {
+      const stats = await RadarModel.getChapterStats();
+      res.json({ success: true, stats });
+    } catch (error) {
+      console.error("Get radar chapter stats error:", error);
+      res.status(500).json({
+        success: false,
+        error: "Failed to fetch RADAR chapter stats",
+        message: error.message,
+      });
+    }
+  }
 }
 
 module.exports = RadarController;

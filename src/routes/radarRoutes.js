@@ -18,4 +18,18 @@ router.post("/scores", authenticateToken, RadarController.recordScore);
  */
 router.post("/reads", authenticateToken, RadarController.recordRead);
 
+/**
+ * @route   GET /radar/me/stats
+ * @desc    Current member's RADAR stats (reads, games, streaks, writer stats)
+ * @access  Protected
+ */
+router.get("/me/stats", authenticateToken, RadarController.getMyStats);
+
+/**
+ * @route   GET /radar/stats/chapter
+ * @desc    Chapter-wide RADAR totals (counts only, no member identifiers)
+ * @access  Public
+ */
+router.get("/stats/chapter", RadarController.getChapterStats);
+
 module.exports = router;

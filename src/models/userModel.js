@@ -302,7 +302,7 @@ class UserModel {
    * back to its "—" placeholder for fields no service writes yet (see
    * lib/member.ts on GDGWebsite).
    * @param {string} userId - Internal user ID
-   * @returns {Object} { events_attended, radar_articles_read, radar_reading_minutes }
+   * @returns {Object} { events_attended, radar_articles_read, radar_reading_minutes, radar_games_played }
    */
   static async getActivity(userId) {
     const [eventsResult, radarActivity] = await Promise.all([
@@ -316,6 +316,7 @@ class UserModel {
       events_attended: eventsResult.rows[0].events_attended,
       radar_articles_read: radarActivity.radar_articles_read,
       radar_reading_minutes: radarActivity.radar_reading_minutes,
+      radar_games_played: radarActivity.radar_games_played,
     };
   }
 
