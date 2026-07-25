@@ -2,6 +2,32 @@ const AuthService = require("../services/authService");
 const UserModel = require("../models/userModel");
 
 /**
+ * Attaches the derived profile sections every client expects on a user.
+ *
+ * Both GET /auth/me and PUT /auth/profile return this shape. That matters:
+ * GDGWebsite deliberately calls PUT /auth/profile right after sign-in to get
+ * the full 27-field record, then caches the response. When only /auth/me
+ * carried `activity`, the PUT response overwrote it with nothing and the
+ * profile's Activity tiles rendered "—" despite the data existing.
+ *
+ * @param {Object} user - Base user row
+ * @param {string} userId - Internal user ID
+ */
+async function decorateUser(user, userId) {
+  const [activity, certificates, teamMembership] = await Promise.all([
+    UserModel.getActivity(userId),
+    UserModel.getCertificates(userId),
+    UserModel.getTeamMembership(userId),
+  ]);
+  return {
+    ...user,
+    activity,
+    certificates,
+    team_membership: teamMembership,
+  };
+}
+
+/**
  * Auth Controller - Handle HTTP requests for authentication
  */
 class AuthController {
@@ -109,20 +135,9 @@ class AuthController {
         });
       }
 
-      const [activity, certificates, teamMembership] = await Promise.all([
-        UserModel.getActivity(userId),
-        UserModel.getCertificates(userId),
-        UserModel.getTeamMembership(userId),
-      ]);
-
       res.json({
         success: true,
-        user: {
-          ...user,
-          activity,
-          certificates,
-          team_membership: teamMembership,
-        },
+        user: await decorateUser(user, userId),
       });
     } catch (error) {
       console.error("Get current user error:", error);
@@ -158,7 +173,7 @@ class AuthController {
 
       res.json({
         success: true,
-        user: updatedUser,
+        user: await decorateUser(updatedUser, userId),
       });
     } catch (error) {
       console.error("Update profile error:", error);
