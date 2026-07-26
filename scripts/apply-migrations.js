@@ -15,6 +15,7 @@ const MIGRATIONS = [
   "004_team.sql",
   "005_wrapped.sql",
   "006_radar_stats.sql",
+  "007_team_photos.sql",
 ];
 
 async function main() {

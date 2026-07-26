@@ -39,4 +39,35 @@ router.put("/admin/:id", authenticateToken, requireRole(["admin"]), TeamControll
  */
 router.delete("/admin/:id", authenticateToken, requireRole(["admin"]), TeamController.deactivate);
 
+/**
+ * @route   GET /team/photo/:id
+ * @desc    Serve a team member's stored photo
+ * @access  Public
+ */
+router.get("/photo/:id", TeamController.getPhoto);
+
+/**
+ * @route   PUT /team/admin/:id/photo
+ * @desc    Store a cropped photo (body: { data_url }) and point image_url at it
+ * @access  Admin
+ */
+router.put(
+  "/admin/:id/photo",
+  authenticateToken,
+  requireRole(["admin"]),
+  TeamController.setPhoto
+);
+
+/**
+ * @route   DELETE /team/admin/:id/photo
+ * @desc    Remove a stored photo
+ * @access  Admin
+ */
+router.delete(
+  "/admin/:id/photo",
+  authenticateToken,
+  requireRole(["admin"]),
+  TeamController.deletePhoto
+);
+
 module.exports = router;

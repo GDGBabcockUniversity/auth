@@ -44,6 +44,11 @@ startupChecks();
 
 // Middleware
 app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
+// Admin team routes carry base64 team photos, which sail past express.json()'s
+// default 100kb limit and 413 before reaching any handler. This runs first and
+// claims those requests; the general parser below sees req._body already set
+// and passes them through, so every other endpoint keeps the tight default.
+app.use("/team/admin", express.json({ limit: "6mb" }));
 app.use(express.json());
 
 // Routes

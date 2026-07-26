@@ -1,4 +1,4 @@
-const { query } = require("../config/database");
+const { query, transaction } = require("../config/database");
 
 // Columns safe to return from the public endpoint. user_id and is_public
 // never appear here — they're admin/internal only.
@@ -175,6 +175,90 @@ class TeamModel {
       [id]
     );
     return result.rows[0] || null;
+  }
+
+  /**
+   * Store (or replace) a member's photo and point image_url at it.
+   *
+   * Both writes go in one transaction: a stored photo nothing links to, or an
+   * image_url pointing at bytes that aren't there, are both worse than the
+   * update simply failing.
+   *
+   * @param {string} id - Team member ID
+   * @param {Object} photo - { mime, buffer, width, height }
+   * @param {(version: number) => string} buildUrl - Given the version stamp,
+   *   returns the public URL to store in image_url. Passed in because only
+   *   the request knows this service's own origin.
+   */
+  static async savePhoto(id, { mime, buffer, width, height }, buildUrl) {
+    return transaction(async (client) => {
+      const exists = await client.query(
+        "SELECT 1 FROM team_members WHERE id = $1",
+        [id]
+      );
+      if (!exists.rows[0]) return null;
+
+      const saved = await client.query(
+        `INSERT INTO team_member_photos
+           (team_member_id, mime, bytes, width, height, byte_size, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
+         ON CONFLICT (team_member_id) DO UPDATE
+           SET mime = EXCLUDED.mime,
+               bytes = EXCLUDED.bytes,
+               width = EXCLUDED.width,
+               height = EXCLUDED.height,
+               byte_size = EXCLUDED.byte_size,
+               updated_at = CURRENT_TIMESTAMP
+         RETURNING updated_at, byte_size`,
+        [id, mime, buffer, width ?? null, height ?? null, buffer.length]
+      );
+
+      // Version stamp busts the immutable cache header on the GET route.
+      const version = new Date(saved.rows[0].updated_at).getTime();
+      const member = await client.query(
+        "UPDATE team_members SET image_url = $1 WHERE id = $2 RETURNING *",
+        [buildUrl(version), id]
+      );
+
+      return { member: member.rows[0], byteSize: saved.rows[0].byte_size };
+    });
+  }
+
+  /** The stored photo, or null. */
+  static async getPhoto(id) {
+    const result = await query(
+      `SELECT mime, bytes, byte_size, updated_at
+       FROM team_member_photos WHERE team_member_id = $1`,
+      [id]
+    );
+    return result.rows[0] || null;
+  }
+
+  /**
+   * Remove a stored photo. image_url is only cleared when it still points at
+   * the photo we're deleting — a member whose image_url was later replaced by
+   * hand keeps that value.
+   */
+  static async deletePhoto(id) {
+    return transaction(async (client) => {
+      const deleted = await client.query(
+        "DELETE FROM team_member_photos WHERE team_member_id = $1 RETURNING team_member_id",
+        [id]
+      );
+
+      const member = await client.query(
+        `UPDATE team_members
+         SET image_url = NULL
+         WHERE id = $1 AND image_url LIKE '%/team/photo/' || $1::text || '%'
+         RETURNING *`,
+        [id]
+      );
+
+      return {
+        removed: deleted.rowCount > 0,
+        member: member.rows[0] ?? null,
+      };
+    });
   }
 }
 
