@@ -8,7 +8,7 @@ function handleError(res, error, fallbackMessage) {
   res.status(statusCode).json({
     success: false,
     error: statusCode === 500 ? fallbackMessage : error.message,
-    message: error.message,
+    message: statusCode === 500 ? fallbackMessage : error.message,
   });
 }
 
@@ -101,7 +101,7 @@ class EventController {
         req.params.id,
         req.user.user_id
       );
-      res.json({ success: true, registration });
+      res.set("Cache-Control", "private, no-store").json({ success: true, registration });
     } catch (error) {
       handleError(res, error, "Failed to fetch registration");
     }
@@ -113,7 +113,7 @@ class EventController {
   static async register(req, res) {
     try {
       const registration = await EventService.register(req.params.id, req.user.user_id);
-      res.json({ success: true, registration });
+      res.set("Cache-Control", "private, no-store").json({ success: true, registration });
     } catch (error) {
       handleError(res, error, "Failed to register");
     }
@@ -133,17 +133,27 @@ class EventController {
 
   /**
    * POST /events/:id/checkin
-   * Admin: mark attendance, body { user_id }
+   * Admin: mark attendance, body { user_id } or { ticket_code }
    */
   static async checkIn(req, res) {
     try {
-      const { user_id } = req.body;
-      if (!user_id) {
-        return res.status(400).json({ success: false, error: "user_id is required" });
+      const { user_id, ticket_code } = req.body || {};
+      const hasUser = user_id !== undefined;
+      const hasTicket = ticket_code !== undefined;
+      if (hasUser === hasTicket ||
+          (hasUser && (typeof user_id !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user_id))) ||
+          (hasTicket && (typeof ticket_code !== "string" || !/^[a-f0-9]{32}$/.test(ticket_code)))) {
+        return res.status(400).json({ success: false, error: "Supply a valid user ID or ticket code" });
       }
-      const result = await EventService.checkIn(req.params.id, user_id, req.user.user_id);
-      res.json({
+      const result = await EventService.checkIn(req.params.id, {
+        userId: user_id,
+        ticketCode: ticket_code,
+      }, req.user.user_id);
+      res.set("Cache-Control", "private, no-store").json({
         success: true,
+        attendee_name: result.attendee.full_name || result.attendee.email,
+        checked_in_at: result.checkedInAt,
+        already_checked_in: result.alreadyCheckedIn,
         certificate_status: result.certificate.status,
         certificate: result.certificate,
       });

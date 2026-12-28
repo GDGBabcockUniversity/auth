@@ -1,5 +1,41 @@
 const { query, transaction } = require("../config/database");
 
+function eventError(statusCode, message) {
+  return Object.assign(new Error(message), { statusCode });
+}
+
+async function lockEvent(client, eventId) {
+  const result = await client.query(
+    "SELECT *, starts_at > clock_timestamp() AS registration_open FROM events WHERE id = $1 FOR UPDATE",
+    [eventId]
+  );
+  if (!result.rows[0]) throw eventError(404, "Event not found");
+  return result.rows[0];
+}
+
+async function countRegistered(client, eventId) {
+  const result = await client.query(
+    "SELECT COUNT(*)::int AS count FROM event_registrations WHERE event_id = $1 AND status = 'registered'",
+    [eventId]
+  );
+  return result.rows[0].count;
+}
+
+async function getRegistration(client, eventId, userId) {
+  const result = await client.query(
+    `SELECT r.id, r.event_id, r.user_id, r.status, r.registered_at,
+            CASE WHEN e.status IN ('published', 'ended') AND r.status = 'registered'
+                 THEN r.ticket_code END AS ticket_code,
+            ci.checked_in_at
+     FROM event_registrations r
+     JOIN events e ON e.id = r.event_id
+     LEFT JOIN event_checkins ci ON ci.event_id = r.event_id AND ci.user_id = r.user_id
+     WHERE r.event_id = $1 AND r.user_id = $2 AND r.status != 'cancelled'`,
+    [eventId, userId]
+  );
+  return result.rows[0] || null;
+}
+
 /**
  * Event Model - Database operations for events, registrations, checkins, certificates
  */
@@ -67,11 +103,17 @@ class EventModel {
     }
 
     values.push(id);
-    const result = await query(
-      `UPDATE events SET ${updateFields.join(", ")} WHERE id = $${paramIndex} RETURNING *`,
-      values
-    );
-    return result.rows[0] || null;
+    return transaction(async (client) => {
+      await lockEvent(client, id);
+      if (data.capacity != null && data.capacity < await countRegistered(client, id)) {
+        throw eventError(409, "Capacity cannot be lower than the confirmed registration count");
+      }
+      const result = await client.query(
+        `UPDATE events SET ${updateFields.join(", ")} WHERE id = $${paramIndex} RETURNING *`,
+        values
+      );
+      return result.rows[0];
+    });
   }
 
   static async findById(id) {
@@ -134,79 +176,52 @@ class EventModel {
     return result.rows;
   }
 
-  /**
-   * Register a user for an event, enforcing capacity.
-   * Re-registering after a cancellation flips the row back to 'registered'.
-   * A live duplicate registration returns an empty RETURNING set.
-   */
   static async register(eventId, userId) {
     return transaction(async (client) => {
-      const eventResult = await client.query(
-        "SELECT * FROM events WHERE id = $1 FOR UPDATE",
-        [eventId]
-      );
-      const event = eventResult.rows[0];
-      if (!event) {
-        const err = new Error("Event not found");
-        err.statusCode = 404;
-        throw err;
+      const event = await lockEvent(client, eventId);
+      const registration = await getRegistration(client, eventId, userId);
+      if (registration?.status === "registered") return registration;
+
+      if (event.status !== "published" || !event.registration_open) {
+        throw eventError(409, "Event is not open for registration");
       }
-      if (event.status !== "published") {
-        const err = new Error("Event is not open for registration");
-        err.statusCode = 409;
-        throw err;
+      if (registration?.status === "waitlisted") {
+        throw eventError(409, "You are already on the waitlist");
+      }
+      if (event.capacity !== null && await countRegistered(client, eventId) >= event.capacity) {
+        throw eventError(409, "Event is full");
       }
 
-      if (event.capacity !== null) {
-        const countResult = await client.query(
-          `SELECT COUNT(*)::int AS count FROM event_registrations
-           WHERE event_id = $1 AND status = 'registered'`,
-          [eventId]
-        );
-        if (countResult.rows[0].count >= event.capacity) {
-          const err = new Error("Event is full");
-          err.statusCode = 409;
-          throw err;
-        }
-      }
-
-      const upsertResult = await client.query(
-        `INSERT INTO event_registrations (event_id, user_id, status, registered_at)
-         VALUES ($1, $2, 'registered', CURRENT_TIMESTAMP)
-         ON CONFLICT (event_id, user_id) DO UPDATE
-           SET status = 'registered', registered_at = CURRENT_TIMESTAMP
-           WHERE event_registrations.status = 'cancelled'
-         RETURNING id`,
+      await client.query(
+        `INSERT INTO event_registrations (event_id, user_id, status)
+         VALUES ($1, $2, 'registered')
+         ON CONFLICT (event_id, user_id) DO UPDATE SET
+           status = 'registered', registered_at = CURRENT_TIMESTAMP`,
         [eventId, userId]
       );
-
-      if (upsertResult.rows.length === 0) {
-        const err = new Error("Already registered");
-        err.statusCode = 409;
-        throw err;
-      }
-
-      return upsertResult.rows[0];
+      return getRegistration(client, eventId, userId);
     });
   }
 
   static async cancelRegistration(eventId, userId) {
-    const result = await query(
-      `UPDATE event_registrations SET status = 'cancelled'
-       WHERE event_id = $1 AND user_id = $2 AND status = 'registered'
-       RETURNING id`,
-      [eventId, userId]
-    );
-    return result.rows[0] || null;
+    return transaction(async (client) => {
+      await lockEvent(client, eventId);
+      const registration = await getRegistration(client, eventId, userId);
+      if (registration?.checked_in_at) {
+        throw eventError(409, "A checked-in ticket cannot be cancelled");
+      }
+      const result = await client.query(
+        `UPDATE event_registrations SET status = 'cancelled'
+         WHERE event_id = $1 AND user_id = $2 AND status IN ('registered', 'waitlisted')
+         RETURNING id`,
+        [eventId, userId]
+      );
+      return result.rows[0] || null;
+    });
   }
 
   static async getRegistration(eventId, userId) {
-    const result = await query(
-      `SELECT * FROM event_registrations
-       WHERE event_id = $1 AND user_id = $2 AND status != 'cancelled'`,
-      [eventId, userId]
-    );
-    return result.rows[0] || null;
+    return getRegistration({ query }, eventId, userId);
   }
 
   static async listAttendees(eventId) {
@@ -234,38 +249,61 @@ class EventModel {
    * checkin/certificate inserts and simply returns the existing certificate row
    * (this is what lets certificate issuance be retried by re-checking in).
    */
-  static async checkIn(eventId, userId, adminId, certTitle) {
+  static async checkIn(eventId, { userId, ticketCode }, adminId) {
     return transaction(async (client) => {
-      const regResult = await client.query(
-        `SELECT id FROM event_registrations
-         WHERE event_id = $1 AND user_id = $2 AND status = 'registered'`,
-        [eventId, userId]
+      const event = await lockEvent(client, eventId);
+      if (event.status !== "published" && event.status !== "ended") {
+        throw eventError(409, "This event is not available for check-in");
+      }
+      const match = ticketCode ? "r.ticket_code = $2" : "r.user_id = $2";
+      const registration = await client.query(
+        `SELECT r.user_id, u.full_name, u.email
+         FROM event_registrations r JOIN users u ON u.id = r.user_id
+         WHERE r.event_id = $1 AND ${match} AND r.status = 'registered'`,
+        [eventId, ticketCode || userId]
       );
-      if (regResult.rows.length === 0) {
-        const err = new Error("User is not registered for this event");
-        err.statusCode = 404;
-        throw err;
+      const attendee = registration.rows[0];
+      if (!attendee) {
+        throw eventError(404, ticketCode
+          ? "This ticket is invalid for this event"
+          : "User is not registered for this event");
       }
 
-      await client.query(
+      const keys = [eventId, attendee.user_id];
+      const inserted = await client.query(
         `INSERT INTO event_checkins (event_id, user_id, checked_in_by)
          VALUES ($1, $2, $3)
-         ON CONFLICT (event_id, user_id) DO NOTHING`,
-        [eventId, userId, adminId]
+         ON CONFLICT (event_id, user_id) DO NOTHING
+         RETURNING checked_in_at`,
+        [...keys, adminId]
       );
+      const alreadyCheckedIn = inserted.rowCount === 0;
+      const checkin = alreadyCheckedIn
+        ? await client.query(
+          "SELECT checked_in_at FROM event_checkins WHERE event_id = $1 AND user_id = $2",
+          keys
+        )
+        : inserted;
 
+      const certTitle = `Certificate of ${event.certificate_type === "completion"
+        ? "Completion" : "Participation"} — ${event.title}`;
       await client.query(
-        `INSERT INTO certificates (user_id, event_id, title, status)
+        `INSERT INTO certificates (event_id, user_id, title, status)
          VALUES ($1, $2, $3, 'pending')
          ON CONFLICT (user_id, event_id) DO NOTHING`,
-        [userId, eventId, certTitle]
+        [...keys, certTitle]
       );
-
       const certResult = await client.query(
-        "SELECT * FROM certificates WHERE user_id = $1 AND event_id = $2",
-        [userId, eventId]
+        "SELECT * FROM certificates WHERE event_id = $1 AND user_id = $2",
+        keys
       );
-      return certResult.rows[0];
+      return {
+        event,
+        attendee,
+        alreadyCheckedIn,
+        checkedInAt: checkin.rows[0].checked_in_at,
+        certificate: certResult.rows[0],
+      };
     });
   }
 

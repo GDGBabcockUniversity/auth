@@ -1,5 +1,4 @@
 const EventModel = require("../models/eventModel");
-const UserModel = require("../models/userModel");
 const CertificateService = require("./certificateService");
 
 const VALID_STATUSES = ["draft", "published", "ended", "cancelled"];
@@ -139,23 +138,14 @@ class EventService {
    * in an already-checked-in user re-attempts issuance for any certificate
    * that isn't already 'issued'.
    */
-  static async checkIn(eventId, userId, adminId) {
-    const event = await EventModel.findById(eventId);
-    if (!event) {
-      throw notFound("Event not found");
-    }
-
-    const certTitle = `Certificate of ${
-      event.certificate_type === "completion" ? "Completion" : "Participation"
-    } — ${event.title}`;
-
-    const certificate = await EventModel.checkIn(eventId, userId, adminId, certTitle);
+  static async checkIn(eventId, identifier, adminId) {
+    const result = await EventModel.checkIn(eventId, identifier, adminId);
+    const { certificate, event, attendee } = result;
 
     if (certificate.status !== "issued") {
-      const user = await UserModel.findById(userId);
       const issueResult = await CertificateService.issue({
         certId: certificate.id,
-        participantName: user ? user.full_name : null,
+        participantName: attendee.full_name,
         eventTitle: event.title,
         certificateType: event.certificate_type,
       });
@@ -167,7 +157,7 @@ class EventService {
       }
     }
 
-    return { certificate, event };
+    return result;
   }
 }
 

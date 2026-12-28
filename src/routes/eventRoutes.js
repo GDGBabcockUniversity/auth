@@ -62,7 +62,7 @@ router.delete("/:id/register", authenticateToken, EventController.cancelRegistra
 
 /**
  * @route   POST /events/:id/checkin
- * @desc    Mark attendance (triggers certificate issuance), body { user_id }
+ * @desc    Mark attendance (triggers certificate issuance), body { user_id } or { ticket_code }
  * @access  Admin
  */
 router.post("/:id/checkin", authenticateToken, requireRole(["admin"]), EventController.checkIn);
